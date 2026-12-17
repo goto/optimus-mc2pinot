@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -263,6 +264,51 @@ class DefaultPinotClientTest {
         verify(httpClient).send(captor.capture(), any(HttpResponse.BodyHandler.class));
 
         assertEquals("gojek", captor.getValue().headers().firstValue("X-Tenant").orElse(""));
+    }
+
+    @Test
+    void shouldIncludeMetricsPartInMetadataMultipartBodyWhenPayloadGiven() throws Exception {
+        String payload = "{\"output_record_count\":42}";
+        byte[] fileBytes = {1, 2, 3};
+
+        String body = new String(DefaultPinotClient.buildMultipartBody("b123", "seg.tar.gz", fileBytes, payload),
+                StandardCharsets.ISO_8859_1);
+
+        assertTrue(body.contains("name=\"file\"; filename=\"seg.tar.gz\""));
+        assertTrue(body.contains("name=\"metrics\""));
+        assertTrue(body.contains("Content-Type: application/json"));
+        assertTrue(body.contains(payload));
+        assertTrue(body.endsWith("\r\n--b123--\r\n"));
+    }
+
+    @Test
+    void shouldOmitMetricsPartWhenPayloadBlankOrNull() throws Exception {
+        byte[] fileBytes = {1, 2, 3};
+
+        String nullPayload = new String(DefaultPinotClient.buildMultipartBody("b123", "seg.tar.gz", fileBytes, null),
+                StandardCharsets.ISO_8859_1);
+        String blankPayload = new String(DefaultPinotClient.buildMultipartBody("b123", "seg.tar.gz", fileBytes, "  "),
+                StandardCharsets.ISO_8859_1);
+
+        assertFalse(nullPayload.contains("name=\"metrics\""));
+        assertFalse(blankPayload.contains("name=\"metrics\""));
+        assertTrue(nullPayload.endsWith("\r\n--b123--\r\n"));
+    }
+
+    @Test
+    void shouldSendMetricsInMetadataUploadRequest() throws Exception {
+        when(httpResponse.statusCode()).thenReturn(200);
+        when(httpResponse.body()).thenReturn("ok");
+        when(httpClient.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(httpResponse);
+
+        Path metadataFile = createTempSegmentFile("dummy_table_OFFLINE_0.metadata.tar.gz");
+        pinotClient.triggerUploadByMetadata(metadataFile, "oss://bucket/seg.tar.gz",
+                "dummy_table_OFFLINE", "{\"output_record_count\":42}");
+
+        ArgumentCaptor<HttpRequest> captor = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(httpClient).send(captor.capture(), any(HttpResponse.BodyHandler.class));
+        assertEquals("METADATA", captor.getValue().headers().firstValue("UPLOAD_TYPE").orElse(""));
     }
 
     @Test
