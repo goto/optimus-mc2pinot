@@ -1,5 +1,6 @@
 package com.gojek.mc2pinot.pinot;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -48,7 +49,7 @@ public class DefaultPinotClient implements PinotClient {
         String boundary = UUID.randomUUID().toString();
         String fileName = segmentFile.getFileName().toString();
         byte[] fileBytes = Files.readAllBytes(segmentFile);
-        byte[] body = buildMultipartBody(boundary, fileName, fileBytes);
+        byte[] body = buildMultipartBody(boundary, fileName, fileBytes, null);
 
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder().uri(URI.create(url));
         applyCustomHeaders(requestBuilder, RESERVED_UPLOAD_HEADERS);
@@ -70,20 +71,31 @@ public class DefaultPinotClient implements PinotClient {
         }
     }
 
-    private byte[] buildMultipartBody(String boundary, String fileName, byte[] fileBytes) {
+    /**
+     * Builds a multipart body with the segment tarball in the "file" part and, when
+     * {@code metricsJson} is non-blank, the rendered payload in a "metrics" part. The
+     * adapter reads that part to emit record-count metrics.
+     */
+    static byte[] buildMultipartBody(String boundary, String fileName, byte[] fileBytes, String metricsJson)
+            throws IOException {
         String header = "--" + boundary + "\r\n"
                 + "Content-Disposition: form-data; name=\"file\"; filename=\"" + fileName + "\"\r\n"
                 + "Content-Type: application/octet-stream\r\n\r\n";
-        String footer = "\r\n--" + boundary + "--\r\n";
 
-        byte[] headerBytes = header.getBytes(StandardCharsets.UTF_8);
-        byte[] footerBytes = footer.getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(header.getBytes(StandardCharsets.UTF_8));
+        out.write(fileBytes);
 
-        byte[] body = new byte[headerBytes.length + fileBytes.length + footerBytes.length];
-        System.arraycopy(headerBytes, 0, body, 0, headerBytes.length);
-        System.arraycopy(fileBytes, 0, body, headerBytes.length, fileBytes.length);
-        System.arraycopy(footerBytes, 0, body, headerBytes.length + fileBytes.length, footerBytes.length);
-        return body;
+        if (metricsJson != null && !metricsJson.isBlank()) {
+            String metricsPart = "\r\n--" + boundary + "\r\n"
+                    + "Content-Disposition: form-data; name=\"metrics\"\r\n"
+                    + "Content-Type: application/json\r\n\r\n"
+                    + metricsJson;
+            out.write(metricsPart.getBytes(StandardCharsets.UTF_8));
+        }
+
+        out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        return out.toByteArray();
     }
 
     @Override
@@ -133,7 +145,7 @@ public class DefaultPinotClient implements PinotClient {
         String boundary = UUID.randomUUID().toString();
         String fileName = metadataFile.getFileName().toString();
         byte[] fileBytes = Files.readAllBytes(metadataFile);
-        byte[] body = buildMultipartBody(boundary, fileName, fileBytes);
+        byte[] body = buildMultipartBody(boundary, fileName, fileBytes, customPayload);
 
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder().uri(URI.create(url));
         applyCustomHeaders(requestBuilder, RESERVED_UPLOAD_BY_METADATA_HEADERS);
